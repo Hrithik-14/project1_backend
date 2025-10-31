@@ -1,15 +1,20 @@
-
 import Replicate from "replicate";
 import dotenv from "dotenv";
 
 dotenv.config();
 
-const replicate = new Replicate({
-  auth: process.env.REPLICATE_API_TOKEN,
-});
-
 export const cartoonizeImage = async (req, res) => {
   try {
+    const token = process.env.REPLICATE_API_TOKEN;
+    if (!token) {
+      
+      return res
+        .status(500)
+        .json({ error: "REPLICATE_API_TOKEN missing in .env" });
+    }
+
+    const replicate = new Replicate({ auth: token });
+
     if (!req.file) {
       return res.status(400).json({ error: "image is required" });
     }
@@ -18,29 +23,34 @@ export const cartoonizeImage = async (req, res) => {
     const base64 = buffer.toString("base64");
     const imageDataUri = `data:${req.file.mimetype};base64,${base64}`;
 
-    const output = await replicate.run(
-      "catacolabs/cartoonify:f109015d60170dfb20460f17da8cb863155823c85ece1115e1e9e4ec7ef51d3b",
-      {
-        input: {
-          prompt: "Make a high-quality, soft cartoon version of the person. Keep skin tones, facial features, lighting, and background as close to the original as possible. Avoid over-smoothing or exaggeration. Maintain natural colors and proportions.",
-          image: imageDataUri,
-        },
-      }
-    );
+    const finalPrompt =
+      req.body?.prompt ||
+      "Transform the exact person in this image into a vibrant 2D cartoon portrait. " +
+        "Preserve every facial feature, expression, hair, skin tone, and body proportions. " +
+        "Use bold colors, clean outlines, soft shading, and a Pixar-style look. " +
+        "Remove the original background completely and output the subject on a fully transparent background. " +
+        "PNG format with transparency preserved.";
+
+    const output = await replicate.run("google/nano-banana", {
+      input: {
+        prompt: finalPrompt,
+        image_input: [imageDataUri],
+        aspect_ratio: "match_input_image",
+        strength: 0.65,
+        output_format: "jpg",
+      },
+    });
+
+    console.log("Raw Replicate output:", output);
 
     let cartoonUrl = "";
 
-   
     if (Array.isArray(output) && output.length > 0 && typeof output[0] === "string") {
       cartoonUrl = output[0];
-    }
-    // CASE 2: Direct string URL
-    else if (typeof output === "string" && output.startsWith("http")) {
+    } else if (typeof output === "string" && output.startsWith("http")) {
       cartoonUrl = output;
-    }
-    // CASE 3: ReadableStream (new behavior - image binary)
-    else if (output && typeof output === "object" && output.pipeTo) {
-      console.log("Detected ReadableStream from Replicate");
+    } else if (output && typeof output === "object" && output.getReader) {
+      console.log("Detected ReadableStream – converting to data-uri");
 
       const reader = output.getReader();
       const chunks = [];
@@ -55,9 +65,7 @@ export const cartoonizeImage = async (req, res) => {
       const arrayBuffer = await blob.arrayBuffer();
       const base64String = Buffer.from(arrayBuffer).toString("base64");
       cartoonUrl = `data:image/png;base64,${base64String}`;
-    }
-    // CASE 4: Fallback error
-    else {
+    } else {
       console.error("Unsupported output format:", output);
       return res.status(500).json({
         error: "Unsupported output from Replicate",
@@ -65,7 +73,6 @@ export const cartoonizeImage = async (req, res) => {
       });
     }
 
-    // Validate final URL
     if (!cartoonUrl.startsWith("http") && !cartoonUrl.startsWith("data:")) {
       throw new Error("Invalid final URL format");
     }
